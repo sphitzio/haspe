@@ -1,0 +1,567 @@
+--- a/firmware/Makefile
++++ b/firmware/Makefile
+@@ -319,3 +319,9 @@
+ $(BUILD)/smcsim: sim/smcsim.c $(CORE) $(CORE_H) $(CONFIG) $(CONFIG_H) $(SMCLOG) $(SMCLOG_H)
+ 	@mkdir -p $(BUILD)
+ 	$(HOST_CC) $(HOST_CFLAGS) $(INCLUDES) -Icore -Iconfig -o $@ sim/smcsim.c $(CONFIG) $(CORE) $(SMCLOG)
++
++.PHONY: haspe_check
++haspe_check:
++	@mkdir -p $(BUILD)
++	$(HOST_CC) $(HOST_CFLAGS) -DHASPE_BLE_FIFO $(INCLUDES) -Icore -Iconfig -Ictl -Istore -Iinput -Imidi -Imetrics -o $(BUILD)/haspe_test tests/haspe_test.c ctl/bank.c ctl/haspe.c ctl/ctl.c input/scan.c input/evq.c $(MIDI) midi/blemidi.c $(CORE) $(CONFIG) $(METRICS) $(SMCLOG)
++	$(BUILD)/haspe_test
+--- a/firmware/app/Makefile
++++ b/firmware/app/Makefile
+@@ -49,7 +49,7 @@
+ 
+ SDK_WARN := -w
+ # SMC_RAM_SECTIONS: what the scan interrupt reaches goes to RAM (firmware/lib/smclog/smc_ram.h).
+-FW_WARN := -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -DSMC_RAM_SECTIONS
++FW_WARN := -DSMCLOG_LEVEL_MAX=SMCLOG_WARN -DHASPE_BLE_FIFO -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -DSMC_RAM_SECTIONS
+ 
+ # BOOTMARK=1: the boot marks of the diagnostic build (platform/br25/bootmark_br25.h).
+ BOOTMARK ?=
+@@ -337,6 +337,8 @@
+ 	store/bootsel.c \
+ 	platform/br25/flash_br25.c \
+ 	midi/bleq.c \
++	ctl/bank.c \
++	ctl/haspe.c \
+ 	ctl/ctl.c
+ else ifeq ($(VARIANT),hwtest)
+ FW_SRC += app/hwtest/hwtest.c
+--- a/firmware/app/ble/ble_br25.c
++++ b/firmware/app/ble/ble_br25.c
+@@ -57,7 +57,7 @@
+  * apart (owner, 2026-11-12, SPEC Q-25). The vendor's BLE→DIN adapter does not pick by name (✅
+  * docs/ble.md, "The adapter and the name"). BLE_NAME=... as a make argument gives another. */
+ #ifndef BLE_NAME
+-#define BLE_NAME "Better-SMC-Mixer"
++#define BLE_NAME "Haspe"
+ #endif
+ 
+ /* MTU 104: a BLE-MIDI packet of up to 101 bytes in one notification (docs/ble.md, "RAM"). */
+--- a/firmware/app/controller.c
++++ b/firmware/app/controller.c
+@@ -44,6 +44,7 @@
+ #include "diag_br25.h"
+ #include "evq.h"
+ #include "flash_br25.h"
++#include "bank.h"
+ #include "inject.h"
+ #include "input_br25.h"
+ #include "metrics_app.h"
+@@ -73,6 +74,8 @@
+ #define BLE_OUT NULL
+ #endif
+ static struct ctl ctl;
++static HaspeBank haspe_bank;
++static PanelMailbox mirror;
+ static struct cfglink cfgl;
+ static uint8_t cfg_buf[CFGLINK_BUF_BYTES]; /* the configuration protocol's transfer (cfglink.h) */
+ static struct cfgstore store; /* the configuration's flash slots (cfgstore.h) */
+@@ -185,6 +188,9 @@
+                 wake_delay.max_us = d;
+         }
+         ctl_run(&ctl, now);
++        haspe_dim(&scan, &ctl.haspe);
++        panel_capture(&mirror, &ctl.haspe, now);
++        input_br25_sequence(haspe_awake(&ctl.haspe));
+         if (heartbeat_due) {
+             heartbeat_due = false;
+             heartbeat();
+@@ -305,31 +311,6 @@
+     out[2] = r.refused;
+ }
+ 
+-/* CORE_SETUP: parsed here, applied by the control task in its next round (ctl.h). */
+-static void do_setup(void *ctx, const uint8_t *p, size_t len, uint8_t out[2])
+-{
+-    struct core_settings s;
+-    (void)ctx;
+-    out[1] = 0;
+-    if (!inj.on) { /* a debug command, like injection (LOG-34) */
+-        out[0] = LINK_SETUP_DISABLED;
+-        return;
+-    }
+-    core_settings_init(&s, CORE_CONFIG_FACTORY);
+-    unsigned bad = core_settings_parse(&s, (const char *)p, len);
+-    if (bad) {
+-        out[0] = LINK_SETUP_BAD;
+-        out[1] = (uint8_t)(bad > 255 ? 255 : bad);
+-        return;
+-    }
+-    if (!ctl_request_setup(&ctl, &s)) {
+-        out[0] = LINK_SETUP_BUSY;
+-        return;
+-    }
+-    os_sem_post(&ctl_sem);
+-    out[0] = LINK_SETUP_OK;
+-}
+-
+ /* The configuration protocol on the control path (cfglink.h): from the USB task, the one task that
+  * asks for setups and configurations. */
+ static size_t cfg_get(void *ctx, uint8_t *out, size_t cap, struct cfgbin_error *err)
+@@ -462,7 +443,7 @@
+     struct bootsel_info i;
+     memset(&i, 0, sizeof i);
+     int st;
+-    uint8_t *boot_sector = cfgstore_busy(&store) ? NULL : malloc(BOOTSEL_SECTOR);
++    uint8_t *boot_sector = (haspe_bank.writing || cfgstore_busy(&store)) ? NULL : malloc(BOOTSEL_SECTOR);
+     if (!boot_sector) {
+         st = BOOTSEL_BUSY;
+     } else if (what == LINK_STOCK_CHECK) {
+@@ -485,6 +466,28 @@
+     out[5] = i.tries;
+ }
+ 
++_Static_assert(PANEL_BYTES + 4 <= LINK_REPLY_MAX, "panel reply fits");
++static uint8_t haspe_query(void *cfg, uint8_t cmd, const uint8_t *p, size_t n,
++                           uint8_t *out, size_t *len)
++{
++    if (cmd != 0x4d)
++        return cfglink_command(cfg, cmd, p, n, out, len);
++    if (n != 4 || (memcmp(p, "HSM1", 4) && memcmp(p, "HSM2", 4) && memcmp(p, "HSM3", 4)))
++        return LINK_BAD_ARG;
++    if (panel_read(&mirror, out, smclog_port_time_us())) {
++        out[3] = p[3];
++        if (p[3] != '3' && out[97] == T_CHANCE) {
++            out[97] = 0;
++            out[99] = 255;
++            memset(out + 170, 0, PANEL_LAYERS - 170);
++        }
++        if (p[3] == '2' && out[170] > 8)
++            memset(out + 170, 0, PANEL_LAYERS - 170);
++        *len += p[3] == '3' ? PANEL_BYTES : p[3] == '2' ? PANEL_LAYERS : PANEL_LEGACY;
++    }
++    return LINK_OK;
++}
++
+ static const struct link_ops ops = {.variant = 0,
+                                     .version = APP_VERSION,
+                                     .raw_input = raw_input,
+@@ -493,12 +496,12 @@
+                                     .reset = do_reset,
+                                     .stock = do_stock,
+                                     .inject = do_inject,
+-                                    .setup = do_setup,
+-                                    .config = cfglink_command,
++                                    .setup = NULL,
++                                    .config = haspe_query,
+                                     .cfg = &cfgl,
+                                     .cfg_poll = cfglink_poll};
+ static const struct variant app = {
+-    .usb_product = "SMC-Mixer", .usb_serial = "C1", .link = &ops, .midi = {.in = midi_in, .out = &midi_out, .room = midi_room}};
++    .usb_product = "Haspe", .usb_serial = "H1", .link = &ops, .midi = {.in = midi_in, .out = &midi_out, .room = midi_room}};
+ 
+ const struct variant *variant_start(void)
+ {
+@@ -513,7 +516,10 @@
+     inject_init(&inj, &queue);
+     os_sem_create(&ctl_sem, 0);
+     scan_init(&scan, &scan_default_params, sink, &queue); /* before ctl_init(): it sets the light */
++    haspe_dim(&scan, &ctl.haspe);
+     ctl_init(&ctl, &config, &queue, &midi_out, &ctl_ops); /* draws every LED */
++    bank_open(&haspe_bank, flash_br25_bank());
++    haspe_attach(&ctl.haspe, &haspe_bank);
+     if (stored)
+         ctl_set_stored(&ctl, &meta);
+     ble_br25_set_midi(&ble_midi); /* without BLE=1: nothing (ble_stub.c) */
+--- a/firmware/app/usb/usb_descriptors.c
++++ b/firmware/app/usb/usb_descriptors.c
+@@ -11,8 +11,8 @@
+  * 0x84): five directions do not fit four numbers otherwise (docs/usb.md, "Endpoints in the
+  * application"; ⚠️ to check on the device).
+  *
+- * MIDI has two ports (USB-MIDI cables, SPEC FR-IO-01) with stable names: "SMC-Mixer" for the
+- * controller and "SMC-Mixer Config" for the command link over SysEx (docs/link.md, "Over SysEx";
++ * MIDI has two ports (USB-MIDI cables, SPEC FR-IO-01) with stable names: "Haspe" for the
++ * controller and "Haspe Config" for the command link over SysEx (docs/link.md, "Over SysEx";
+  * usb_app.c).
+  */
+ #include <stddef.h>
+@@ -48,10 +48,10 @@
+     STR_COUNT
+ };
+ 
+-const char *usb_app_product = "SMC-Mixer";
+-/* One per variant (variant.h): the controller "C1", the hardware test "T1". With one serial for both
++const char *usb_app_product = "Haspe";
++/* One per variant (variant.h): the controller "H1", the hardware test "T1". With one serial for both
+  * (it was "0") macOS kept the first name it saw for both (usb.md, "USB MIDI"). */
+-const char *usb_app_serial = "C1";
++const char *usb_app_serial = "H1";
+ 
+ static const tusb_desc_device_t device = {
+     .bLength = sizeof(tusb_desc_device_t),
+@@ -121,7 +121,7 @@
+         string_buf[0] = (uint16_t)((TUSB_DESC_STRING << 8) | 4);
+         return string_buf;
+     case STR_VENDOR:
+-        s = "better-smc-mixer";
++        s = "Vald Labs";
+         break;
+     case STR_PRODUCT:
+         s = usb_app_product;
+@@ -132,14 +132,14 @@
+         s = usb_app_serial;
+         break;
+     case STR_CDC:
+-        s = "SMC-Mixer link";
++        s = "Haspe link";
+         break;
+     case STR_MIDI:
+     case STR_PORT_PERFORMANCE:
+-        s = "SMC-Mixer";
++        s = "Haspe";
+         break;
+     case STR_PORT_CONFIG:
+-        s = "SMC-Mixer Config";
++        s = "Haspe Config";
+         break;
+     default:
+         return NULL;
+--- a/firmware/core/core.c
++++ b/firmware/core/core.c
+@@ -439,7 +439,7 @@
+ SMC_HOT static void timers(struct core *c)
+ {
+     uint32_t g = gesture_us(c);
+-    for (unsigned n = 0; n < CORE_STRIPS; n++) {
++    if (0) for (unsigned n = 0; n < CORE_STRIPS; n++) {
+         struct core_fader *f = &c->fader[n];
+         if (f->g.active && since(c, f->g.last_us) >= g) {
+             f->g.active = 0;
+@@ -827,12 +827,14 @@
+ 
+ SMC_HOT static void on_button(struct core *c, unsigned b, bool press)
+ {
++    if (b != CORE_BTN_BT) return;
+     struct core_button_state *s = &c->button[b];
+     if (press == (s->down != 0)) {
+         LOG_WARN(input, "button %u: %u again", b, press);
+         return;
+     }
+     s->down = press;
++    if (!press) { s->held = CORE_HELD_NONE; return; }
+     if (b == CORE_BTN_SHIFT) {
+         if (press)
+             shift_press(c);
+@@ -980,6 +982,7 @@
+ 
+ SMC_HOT static uint8_t led_state(const struct core *c, unsigned led)
+ {
++    if (led != CORE_BTN_BT) return CORE_LED_OFF;
+     if ((int)led == c->flash_led)
+         return CORE_LED_FAST;
+     if (led >= CORE_BUTTONS)
+@@ -1247,20 +1250,20 @@
+     case CORE_EV_TICK:
+         break;
+     case CORE_EV_BUTTON:
+-        if ((ok = ev->index < CORE_BUTTONS))
++        if ((ok = ev->index == CORE_BTN_BT))
+             on_button(c, ev->index, ev->value != 0);
+         break;
+     case CORE_EV_ENCODER:
+         if ((ok = ev->index < CORE_STRIPS))
+-            on_encoder(c, ev->index, ev->value);
++            if (0) on_encoder(c, ev->index, ev->value);
+         break;
+     case CORE_EV_FADER:
+         if ((ok = ev->index < CORE_STRIPS))
+-            on_fader(c, ev->index, (unsigned)clamp(ev->value, 0, CORE_FADER_MAX));
++            if (0) on_fader(c, ev->index, (unsigned)clamp(ev->value, 0, CORE_FADER_MAX));
+         break;
+     case CORE_EV_MIDI_IN:
+         if ((ok = ev->index < CORE_TRANSPORTS))
+-            on_midi_in(c, ev->index, ev->midi);
++            if (0) on_midi_in(c, ev->index, ev->midi);
+         break;
+     case CORE_EV_LINK:
+         if ((ok = ev->index == CORE_FROM_BLE)) {
+--- a/firmware/ctl/ctl.c
++++ b/firmware/ctl/ctl.c
+@@ -30,7 +30,7 @@
+ /* The LED light of the running configuration to the platform, when it changed. */
+ static void show_light(struct ctl *c)
+ {
+-    uint8_t level = c->cfg->global.led_level, unlit = c->cfg->global.led_unlit;
++    uint8_t level = 10, unlit = 1;
+     if (c->light_shown[0] == level && c->light_shown[1] == unlit)
+         return;
+     c->light_shown[0] = level;
+@@ -43,7 +43,7 @@
+ SMC_HOT static void on_led(void *ctx, unsigned led, unsigned state)
+ {
+     struct ctl *c = ctx;
+-    if (led >= CORE_LEDS)
++    if (led != CORE_BTN_BT)
+         return;
+     c->led_state[led] = (uint8_t)state;
+     c->led_since[led] = c->core.now_us;
+@@ -61,7 +61,12 @@
+         LOG_ERROR(midi_usb, "more than %u messages from one event: %02x refused", CTL_UNIT_MAX, msg[0]);
+         return;
+     }
+-    if (!usbmidi_pack(USBMIDI_CABLE_PERFORMANCE, msg, len, c->unit[c->unit_n])) {
++    if (len == 1 && msg[0] >= 0xF8) {
++        uint8_t *pkt = c->unit[c->unit_n];
++        pkt[0] = (USBMIDI_CABLE_PERFORMANCE << 4) | 0x0F;
++        pkt[1] = msg[0];
++        pkt[2] = pkt[3] = 0;
++    } else if (!usbmidi_pack(USBMIDI_CABLE_PERFORMANCE, msg, len, c->unit[c->unit_n])) {
+         c->stats.midi_bad++;
+         LOG_ERROR(midi_usb, "not a channel message: %02x, %u bytes", msg[0], len);
+         return;
+@@ -324,6 +329,7 @@
+     memset(c->led_shown, LED_UNKNOWN, sizeof c->led_shown);
+     memset(c->light_shown, 0xFF, sizeof c->light_shown);
+     memset(c->src, 0xFF, sizeof c->src);
++    haspe_init(&c->haspe);
+     core_init(&c->core, cfg, &io, c); /* no Bluetooth until ctl_set_ble() */
+     show_light(c);
+     flush_unit(c);
+@@ -591,6 +597,15 @@
+         if (us > m->fader_max_us)
+             m->fader_max_us = us;
+     }
++}
++
++static void haspe_dispatch(struct ctl *c, const struct core_event *ev)
++{
++    /* Let the platform retain ownership of Bluetooth and its lamp. */
++    if (ev->type == CORE_EV_LINK || ev->type == CORE_EV_TICK ||
++        (ev->type == CORE_EV_BUTTON && ev->index == CORE_BTN_BT))
++        core_event(&c->core, ev);
++    haspe_event(&c->haspe, ev, on_midi, c);
+ }
+ 
+ SMC_HOT void ctl_run(struct ctl *c, uint32_t now_us)
+@@ -634,7 +649,7 @@
+         if ((c->stats.events & 31u) == 0) {
+             uint32_t l = smclog_port_lock();
+             uint32_t a0 = smclog_port_time_us();
+-            core_event(&c->core, &ev);
++            haspe_dispatch(c, &ev);
+             uint32_t a = smclog_port_time_us() - a0;
+             smclog_port_unlock(l);
+             m->alone_n++;
+@@ -643,7 +658,7 @@
+                 m->alone_max_us = a;
+         } else
+ #endif
+-            core_event(&c->core, &ev);
++            haspe_dispatch(c, &ev);
+         flush_unit(c);
+         memset(c->src, 0xFF, sizeof c->src); /* the tick, a selection, a setup: no control */
+         time_event(m, ev.type, smclog_port_time_us() - t0);
+@@ -655,7 +670,7 @@
+         memset(&ev, 0, sizeof ev);
+         ev.type = CORE_EV_TICK;
+         ev.t_us = core_time(c, now_us);
+-        core_event(&c->core, &ev);
++        haspe_dispatch(c, &ev);
+         flush_unit(c);
+     } else {
+         held = true;
+@@ -665,6 +680,16 @@
+         m->held_rounds++;
+     }
+     blink(c, c->last_us);
++    haspe_draw(&c->haspe, c->last_us);
++    /* Time dithering across the 500 Hz LED frames, no extra work in the LED ISR. */
++    unsigned phase = ((c->last_us / 2000u) * 5u) & 7u;
++    for (unsigned i = 0; i < CORE_LEDS; ++i)
++        if (i != CORE_BTN_BT)
++        {
++            static const uint8_t duty[9] = {0,0,1,2,3,4,5,6,8};
++            unsigned l=c->haspe.light[i];
++            show(c,i,(i>=CORE_BTN_REW && i<=CORE_BTN_RIGHT ? duty[l] : l)>phase);
++        }
+     uint32_t idle = smclog_port_time_us() - t1;
+     m->idle_rounds++;
+     m->idle_sum_us += idle;
+--- a/firmware/ctl/ctl.h
++++ b/firmware/ctl/ctl.h
+@@ -49,6 +49,7 @@
+ 
+ #include "cfgbin.h"
+ #include "core.h"
++#include "haspe.h"
+ #include "core_settings.h"
+ #include "bleq.h"
+ #include "evq.h"
+@@ -124,6 +125,7 @@
+ };
+ 
+ struct ctl {
++    Haspe haspe;
+     struct core core;
+     struct core_config *cfg; /* the configuration the core runs on; a setup rewrites it */
+     const struct ctl_ops *ops;
+--- a/firmware/midi/bleq.c
++++ b/firmware/midi/bleq.c
+@@ -16,6 +16,8 @@
+ 
+ unsigned bleq_msg_len(uint8_t status)
+ {
++    if (status >= 0xF8)
++        return 1;
+     unsigned hi = status & 0xF0u;
+     return hi == 0xC0u || hi == 0xD0u ? 2u : 3u;
+ }
+@@ -160,7 +162,11 @@
+         unsigned k = 1;
+         while (i + k < n && mark[i + k] == mark[i] && k < 255u)
+             k++;
++#ifdef HASPE_BLE_FIFO
++        const bool merge = false;
++#else
+         bool merge = mark[i] != 0;
++#endif
+         if (merge)
+             kill_older(q, msg + i, k);
+         for (unsigned j = 0; j < k; j++) {
+--- a/firmware/platform/br25/flash_br25.c
++++ b/firmware/platform/br25/flash_br25.c
+@@ -40,6 +40,7 @@
+  */
+ #include "flash_br25.h"
+ #include "statestore.h"
++#include "bank.h"
+ 
+ enum { SFC_SECTOR_ERASE = 2 }; /* 4 KB (above) */
+ 
+@@ -54,8 +55,11 @@
+ _Static_assert(STATESTORE_FLASH_AT == CFGSTORE_FLASH_AT + CFGSTORE_SLOTS * CFGSTORE_SLOT_SIZE,
+                "the state's sectors follow the slots");
+ 
+-static bool inside(uint32_t addr, uint32_t len)
++static unsigned char bank_handle;
++static bool inside(void *ctx, uint32_t addr, uint32_t len)
+ {
++    if (ctx == &bank_handle)
++        return addr >= TB_AT && addr < TB_END && len <= TB_END - addr;
+     return addr >= CFGSTORE_FLASH_AT && addr < AREA_END && len <= AREA_END - addr;
+ }
+ 
+@@ -77,7 +81,7 @@
+ static bool f_read(void *ctx, uint32_t addr, uint8_t *buf, uint32_t len)
+ {
+     (void)ctx;
+-    if (!inside(addr, len))
++    if (!inside(ctx, addr, len))
+         return false;
+     sfc_read(buf, addr, len);
+     enc_ffff(buf, len); /* undoes sfc_read's doe(0xFFFF) below SFC_RAW_BELOW */
+@@ -87,7 +91,7 @@
+ static bool f_erase(void *ctx, uint32_t addr)
+ {
+     (void)ctx;
+-    if (addr % CFGSTORE_SECTOR || !inside(addr, CFGSTORE_SECTOR))
++    if (addr % CFGSTORE_SECTOR || !inside(ctx, addr, CFGSTORE_SECTOR))
+         return false;
+     return sfc_erase(SFC_SECTOR_ERASE, addr) != 0;
+ }
+@@ -95,13 +99,19 @@
+ static bool f_program(void *ctx, uint32_t addr, const uint8_t *buf, uint32_t len)
+ {
+     (void)ctx;
+-    if (!len || !inside(addr, len) || addr / CFGSTORE_PAGE != (addr + len - 1) / CFGSTORE_PAGE)
++    if (!len || !inside(ctx, addr, len) || addr / CFGSTORE_PAGE != (addr + len - 1) / CFGSTORE_PAGE)
+         return false;
+     sfc_write(buf, addr, len);
+     return true;
+ }
+ 
+ static const struct cfgstore_flash ops = {0, f_read, f_erase, f_program};
++
++const struct cfgstore_flash *flash_br25_bank(void)
++{
++    static const struct cfgstore_flash user = {&bank_handle, f_read, f_erase, f_program};
++    return &user;
++}
+ 
+ const struct cfgstore_flash *flash_br25_ops(void)
+ {
+--- a/firmware/platform/br25/flash_br25.h
++++ b/firmware/platform/br25/flash_br25.h
+@@ -11,6 +11,7 @@
+ /* The operations for cfgstore_init() and statestore_init(). Only the slots and the state's two
+  * sectors are reachable through them. */
+ const struct cfgstore_flash *flash_br25_ops(void);
++const struct cfgstore_flash *flash_br25_bank(void);
+ 
+ /* The operations for store/bootsel.c: reads below our area (sector 0 and M-Vave's area, as
+  * stored), erase and program of sector 0 alone. */
+--- a/firmware/platform/br25/input_br25.c
++++ b/firmware/platform/br25/input_br25.c
+@@ -312,6 +312,10 @@
+         stats.wake_us_max = d;
+ }
+ 
++/* Coalescing one-shot: at most one outstanding request for each task round. */
++static volatile unsigned char sequence_wake;
++void input_br25_sequence(bool enabled) { sequence_wake = enabled; }
++
+ void input_br25_set_waker(void (*fn)(void))
+ {
+     waker = fn;
+@@ -438,6 +442,10 @@
+     if (!scan)
+         return; /* the clock alone, until input_br25_start() */
+     stats.steps++;
++    if (sequence_wake && (stats.steps & 15u) == 0) {
++        sequence_wake = 0;
++        input_br25_wake();
++    }
+     win.steps++;
+     if (t0 > stats.late_max)
+         stats.late_max = t0;
+--- a/firmware/platform/br25/input_br25.h
++++ b/firmware/platform/br25/input_br25.h
+@@ -46,6 +46,7 @@
+  * priority whose handler calls fn, which may post a semaphore. Set before input_br25_start(),
+  * from task context. */
+ void input_br25_set_waker(void (*fn)(void));
++void input_br25_sequence(bool enabled);
+ void input_br25_wake(void); /* any context; in RAM */
+ 
+ /* The log clock (smclog_port_br25.c), any context: µs from the scan timer (metrics/usclock.h) once
+--- a/firmware/tests/test_app_descriptors.c
++++ b/firmware/tests/test_app_descriptors.c
+@@ -134,13 +134,13 @@
+     CHECK(lang && lang[0] == ((TUSB_DESC_STRING << 8) | 4) && lang[1] == 0x0409);
+     const uint8_t *d = tud_descriptor_device_cb();
+     const char *s = string(d[15], buf, sizeof buf);
+-    CHECK(s && strcmp(s, "SMC-Mixer") == 0);
++    CHECK(s && strcmp(s, "Haspe") == 0);
+     s = string(d[16], buf, sizeof buf); /* iSerialNumber: the controller's, not the hardware test's */
+-    CHECK(s && strcmp(s, "C1") == 0);
++    CHECK(s && strcmp(s, "H1") == 0);
+     usb_app_serial = "T1";
+     s = string(d[16], buf, sizeof buf);
+     CHECK(s && strcmp(s, "T1") == 0);
+-    usb_app_serial = "C1";
++    usb_app_serial = "H1";
+     usb_app_product = "SMC-Mixer hardware test"; /* usb_app_start() sets the variant's */
+     s = string(d[15], buf, sizeof buf);
+     CHECK(s && strcmp(s, "SMC-Mixer hardware test") == 0);
+@@ -149,13 +149,13 @@
+     CHECK(s && strlen(s) == 32);               /* cut, not overrun */
+     const uint8_t *c = tud_descriptor_configuration_cb(0);
+     s = string(c[9 + 8 + 8], buf, sizeof buf); /* after the IAD: the control interface's iInterface */
+-    CHECK(s && strcmp(s, "SMC-Mixer link") == 0);
++    CHECK(s && strcmp(s, "Haspe link") == 0);
+     struct walk w;
+     walk_configuration(&w);                    /* the MIDI port names: stable (SPEC FR-IO-01) */
+     s = string(w.jack_string[0], buf, sizeof buf);
+-    CHECK(s && strcmp(s, "SMC-Mixer") == 0);
++    CHECK(s && strcmp(s, "Haspe") == 0);
+     s = string(w.jack_string[1], buf, sizeof buf);
+-    CHECK(s && strcmp(s, "SMC-Mixer Config") == 0);
++    CHECK(s && strcmp(s, "Haspe Config") == 0);
+     CHECK(string(200, buf, sizeof buf) == NULL);
+ }
+ 
