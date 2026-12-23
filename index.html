@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f4f3ee">
+<title>Haspe · Våld Labs</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute">
+<symbol id="ico-dice" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path stroke-width="3.3" stroke-linecap="round" d="M8 8h.01m4 4h.01m4 4h.01M16 8h.01M8 16h.01"/></symbol>
+<symbol id="ico-undo" viewBox="0 0 24 24"><path d="M4 10h10a6 6 0 0 1 0 12H9M10 4l-6 6 6 6" transform="translate(0 -1)"/></symbol>
+<symbol id="ico-midi" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.8"/><path stroke-width="2.6" stroke-linecap="round" d="M6.3 12h0m1.7-4h0m4-1.7h0M16 8h0m1.7 4h0M12 19v2"/></symbol>
+</svg>
+<main>
+<header><div class="brand">
+<a class="logoLink" href="https://valdlabs.com/haspe" target="_blank" rel="noopener noreferrer" aria-label="Haspe product page (opens in browser)" title="Haspe on valdlabs.com">
+<svg class="logo" role="img" aria-label="Haspe" viewBox="0 0 64 11" fill="currentColor">
+<path d="M0 0h4v4h4V0h4v11H8V7H4v4H0z"/>
+<path fill-rule="evenodd" d="M13 2h1V1h1V0h8v1h1v1h1v9h-4V8h-4v3h-4zM17 3v2h4V3z"/>
+<path d="M27 0h11v3h-8v1h7v1h1v5h-1v1H26V8h8V7h-7V6h-1V1h1z"/>
+<path fill-rule="evenodd" d="M39 0h11v1h1v6h-1v1h-7v3h-4zM43 3v2h4V3z"/>
+<path d="M52 0h12v3h-8v1h7v3h-7v1h8v3H52z"/>
+</svg></a><span>8-STAGE PULSE<br>SEQUENCER</span></div>
+
+<div class="operations">
+<label class="pick"><select id="pattern" aria-label="Pattern"></select></label>
+<button id="random" title="Randomize all stages (R)"><svg><use href="#ico-dice"/></svg>Random</button>
+<button id="undo" aria-label="Undo" title="Undo (Cmd or Ctrl Z)"><svg><use href="#ico-undo"/></svg></button>
+<button id="clear" title="Reset all stages to muted Cs">Clear</button>
+</div>
+<div class="ports"><button id="library" title="Manage patterns and export MIDI"><svg viewBox="0 0 24 24"><path d="M3 4h6l3 3h9v13H3zM3 10h18"/></svg>Library</button><button id="midi"><svg><use href="#ico-midi"/></svg>MIDI<i></i></button><button id="help" aria-label="Help">?</button></div>
+</header>
+<section class="matrix" aria-label="Pitch and timing display">
+<div class="readouts"><span id="phrase">NIGHT OUT IN LISBON</span><span id="position">READY</span><span id="length"></span><button hidden id="loopInfo" type="button"></button></div>
+<div class="screen" title="Drag a stage to change its pitch. Double-click to toggle mute."><svg id="roll" viewBox="0 0 1120 104" preserveAspectRatio="none" aria-label="Pitch over time" role="img"></svg><div id="beam" hidden></div></div>
+</section>
+<div id="dots" aria-label="Pulse counts and position"></div>
+<div id="values" aria-label="Stage pitch, division and ratchet"></div>
+<div class="mixer">
+<div class="strips" id="strips"></div>
+<div class="utility">
+<button id="btInfo" title="Mixer connections and MIDI routing">BT</button>
+<button id="shiftInfo" title="Mixer controls and shortcuts">SHIFT</button>
+</div>
+<div class="keys">
+<div class="row run">
+<button id="play" aria-label="Play" title="Play (Space)"><svg viewBox="0 0 24 20"><path d="M5 2L20 10 5 18Z"/></svg></button>
+<button id="stop" aria-label="Stop" title="Stop and release all notes (Space)"><svg viewBox="0 0 24 20"><path d="M6 2h4v16H6zm8 0h4v16h-4z"/></svg></button>
+<button id="restart" aria-label="Restart" title="Restart from the first pulse (mixer REC)"><svg viewBox="0 0 24 20"><circle cx="12" cy="10" r="7"/></svg></button>
+</div>
+<div id="arrows" role="group" aria-label="Stage settings"></div>
+</div>
+</div>
+<div class="transport">
+<div class="row timing">
+<label><span>Direction</span><select id="direction"><option value="forward">Forward</option><option value="reverse">Reverse</option><option value="pendulum">Pendulum</option><option value="shuffle">Shuffle</option><option value="random">Random</option><option value="walk">Random Walk</option></select></label>
+<div class="rotate"><span>Rotate</span><div><button id="left" aria-label="Rotate notes left" title="Rotate pitches left">←</button><button id="right" aria-label="Rotate notes right" title="Rotate pitches right">→</button></div></div>
+<label><span>Tempo</span><input type="number" id="bpm" min="30" max="300" value="135" aria-label="Tempo in BPM"></label>
+<label><span>Division</span><select id="division"></select></label>
+<label><span>Octave</span><select id="octave"></select></label>
+</div>
+<div class="row listen">
+<label><span>Sound</span><select id="tone"><option>Reed</option><option>Bass</option><option>Glass</option></select></label>
+<label class="vol"><span>Monitor</span><input type="range" min="0" max="100" value="37" id="monitor" aria-label="Monitor volume"></label>
+</div>
+</div>
+<footer><a class="logoLink" href="https://valdlabs.com/" target="_blank" rel="noopener noreferrer" aria-label="Våld Labs homepage (opens in browser)" title="Våld Labs"><img src="assets/vald.png" alt="Våld Labs"></a><span id="slotGuide" hidden></span><span id="stripGuide"><b>M</b> Mute / Chance · <b>S</b> Sustain / Div · <b>R</b> Repeat / Ratchet · <b>□</b> Jump / Oct</span><span id="status" role="status">SPACE &nbsp; PLAY / STOP</span></footer>
+</main>
+<a class="byline" href="LICENSE">Haspe by Jaime Paiva · Våld Labs</a>
+<dialog id="guide"><form method="dialog"><button aria-label="Close">×</button></form>
+<h2>Playing Haspe</h2>
+<p>Each strip is one stage. Set pitch with its fader and length with its dial. Try giving the first note three pulses, then switch between S and R to hear the difference.</p>
+<dl><dt>Dial</dt><dd>Drag up or down, scroll or use the arrow keys for 0–8 pulses. Zero skips the stage entirely. Click the right or left half for one step.</dd>
+<dt>Fader</dt><dd>Move from C to high C. Drag a note in the pitch display to change it. Press M or double-click its column to mute without losing time. Zero pulses skips the stage.</dd>
+<dt>Tap / hold</dt><dd>Hold SHIFT and tap M to skip a stage live. Repeat to restore its pulses and mute state. Saves ignore live skips. Tap M to mute, S to sustain, R to repeat, or square to audition or jump in sync. Hold one of those buttons and turn any dial for note chance, division, ratchet or octave respectively. The dial chooses the stage.</dd>
+<dt>Quick values</dt><dd>Hold a strip button and tap 1–8 below, or press a number key. R sets hits, square sets octave and M selects a probability. Repeated taps cycle values without a deadline. Release and hold again to start over.</dd>
+<dt>Division</dt><dd>Hold S. Buttons 1–8 give 1/2, 1/4, 1/8, 1/16, 1/32, 1/64, one bar and two bars in 4/4. Tap once for straight, twice for dotted (.), three times for triplet (T), four for quintuplet (Q). The light dims each time. Dials sweep all 32 from slow to fast.</dd>
+<dt>Presets</dt><dd>SHIFT + Play arms recall. Tap a blinking square or press 1–8. SHIFT cancels. SHIFT + REC + square saves. With a mouse, click those three in order. On the mixer, wait for two flashes before powering off.</dd>
+<dt>Square</dt><dd>Hold any square and turn a dial for octave 0–7. The fifth light is octave 4. Click the note name to set its octave or follow the global setting. Underlined values are local to a stage.</dd>
+<dt>Arrows</dt><dd>The dial lights one arrow per pulse. Faders use C, D, E, F, G, A, B and high C. A sharp lights the preceding key at the lowest brightness. The first light marks low C.</dd><dt>Dots</dt><dd>Dark dots count the pulses in a stage. A white dot with a dark ring marks the current pulse.</dd>
+<dt>Direction</dt><dd>Button 1 moves left and button 2 moves right through six directions. Lights 1–6 show the selection. Pendulum goes from 1 to 8 and back without repeating the ends. Shuffle visits all eight once in a seeded order. Random can pick any enabled stage, including the current one. Random Walk moves one enabled stage left or right and wraps. MIDI export captures their first eight visits. The Random button creates a new phrase and seed.</dd>
+<dt>Rotate</dt><dd>Move pitches one place. Mutes and timing stay on their strips.</dd>
+<dt>M</dt><dd>Mute a stage without losing its pitch.</dd>
+<dt>S</dt><dd>Sustain one note across all its pulses.</dd>
+<dt>R</dt><dd>Retrigger on every pulse. A ratchet lights R. S and R are exclusive. Turn both off for one short note followed by space.</dd>
+<dt>REC + M</dt><dd>Press M at the first stage with REC, then another M for the end. The other stages mute and keep their time. You can release REC between taps.</dd>
+<dt>REC + S</dt><dd>Use S instead to skip everything outside the range. For example, S on 2 then S on 5 plays 2–5. An earlier end wraps through 8. With a mouse, Shift-click the first M or S.</dd>
+<dt>Clear loop</dt><dd>Click the range above the notes, or hold REC and tap the same M or S twice. Your original mutes, skips and lengths return.</dd>
+<dt>Copy / paste</dt><dd>Hold the source square and tap REC. Hold the destination square and tap Play. Every stage setting comes across, including skips and mute. Use Cmd/Ctrl C or V on a focused square with a keyboard. Undo reverses one paste.</dd>
+<dt>Tap square</dt><dd>Jump to the stage on the next pulse. When stopped, audition its pitch. Right-click the square or use keys 1–8 for the same action. The playhead is the light under the encoder.</dd>
+<dt>1–6</dt><dd>1 and 2 select the previous and next direction. 3 and 4 rotate notes left and right. 5 and 6 raise and lower the octave.</dd>
+<dt>7 / 8</dt><dd>Tap left for a slower global division or right for a faster one. Light 4 is 1/16. Strips with their own division keep it. Hold 7 for gate or 8 for velocity and move a stage fader. The meter fills one LED at a time. To set a value directly, hold 7 or 8, hold the stage square, release 7 or 8 and tap a bottom button. With a mouse, hold for 350 ms and release to edit. Click the same button to leave. The bottom position selects automatic gate. S still sustains the whole stage.</dd>
+<dt>SHIFT</dt><dd>Tap SHIFT, then a white button. Tap that button again for its second setting. Turn an encoder for one stage. Hold the white button while turning for all eight, or hold Alt on the Mac. Hold a square for direct values. SHIFT confirms your edits in memory.</dd>
+<dt>Preview</dt><dd>With playback stopped, the first edit loops that stage. Turn another dial to switch the loop. SHIFT ends it. With playback running, the whole pattern continues.</dd>
+<dt>1 · 2</dt><dd>Scale / Root and Chord / Strum. Strum goes from high to low on the left and low to high on the right. Centre plays the chord together. At full Strum a triad sounds in thirds of a hit, even with a short gate. Hits under 6 ms play together. Hold a stage square and tap a key twice for a sharp or to turn off a chord or scale.</dd>
+<dt>3 · 4 · 5</dt><dd>Note chance / Octave variation, Repeat chance, Ratchet chance. A missed note leaves the stage silent. Each repeat and each extra ratchet gets a fresh draw. A miss leaves space and the next hit stays on time.</dd>
+<dt>6 · 7 · 8</dt><dd>Humanize varies timing and velocity. Gate and velocity each have variation and a curve. Centre is linear, left softens and right boosts. The stored fader positions stay put.</dd>
+<dt>Random</dt><dd>REC + Pause rolls the phrase. Add a square for one stage, or Alt-click it. The first stage sets the chord, scale and root for the phrase. A single roll keeps that stage’s harmony. Each stage plays 1–3 pulses. Holds spread through the phrase, with at most one double hit. Timing stays on the grid and every hit plays.</dd>
+<dt>Reset a control</dt><dd>Hold M, S, R or a square and tap Pause (P) for 100% note chance, pattern division, one hit or pattern octave. Turn another encoder first to target its stage. Hold 7 or 8 and move a fader or hold a square, then tap Pause for Auto gate or velocity 100.</dd>
+<dt>Reset a layer</dt><dd>In a SHIFT edit, hold Pause for two seconds to reset that parameter across all eight stages. For one stage, hold its square and tap Pause. Playback continues.</dd>
+<dt>Init / Clear</dt><dd>Outside an edit, hold SHIFT + Pause for two seconds to play eight single Cs in the current octave. Tempo and division stay put. Clear sets eight muted Cs. Tap SHIFT + Pause briefly, then a square to clear one stage or Pause again to clear all eight. SHIFT cancels. Saved slots stay intact.</dd>
+<dt>Panel</dt><dd>Play starts the phrase. Stop releases all notes. The round REC key restarts the phrase. BT opens MIDI setup. Use ? for this guide. The stock mixer keeps its own BT and Shift functions.</dd>
+<dt>Library</dt><dd>Name a pattern, open a saved pattern, or export MIDI. Slots stay in this browser, separate from the mixer. Download a .haspe file before clearing browser data. Each launch picks a saved preset from 1–8, or Night Out in Lisbon if the bank is empty. Undo brings back your previous edit.</dd><dt>Space</dt><dd>Play or stop. R randomizes. Cmd/Ctrl Z undoes the last edit, including Clear.</dd>
+</dl></dialog>
+<dialog id="bank" aria-labelledby="bankTitle">
+<form method="dialog"><button aria-label="Close">×</button></form>
+<h2 id="bankTitle">Pattern library</h2>
+<div class="saveRow"><input id="saveName" type="text" placeholder="Pattern name" maxlength="28" aria-label="Pattern name" autocomplete="off"><button id="write" class="primary">Save</button></div>
+<div id="notice" role="status"></div>
+<div class="slotBar"><b id="slotPage">Presets 01–08</b><button id="moreSlots" type="button">More slots 09–16</button></div>
+<div id="slots"></div>
+<p class="slotHint">SHIFT + Play, then a square loads. Shift + REC + square saves. These slots stay in this browser.</p>
+<div class="files"><button id="openFile">Open pattern</button><input type="file" id="importer" accept=".haspe,.trinn" hidden><button id="saveFile">Save .haspe</button><button id="midiFile">Export MIDI ↓</button></div>
+</dialog>
+<dialog id="routing"><form method="dialog"><button aria-label="Close">×</button></form>
+<h2>MIDI routing</h2>
+<p id="midistatus">Enable MIDI and choose Haspe as input to hear the mixer’s notes. For a stock SMC-Mixer, press Shift + ◀ on the mixer and choose Master.</p>
+<button id="connect">Enable MIDI</button>
+<div class="choices">
+<label>Input<select id="input"><option value="">None</option></select></label>
+<label>Mapping<select id="profile"><option value="vald">User CC · C–B</option><option value="extended">User CC · C–C</option><option value="stock" selected>SMC-Mixer · Stock DAW</option><option value="better">Better SMC · Page 1</option></select></label>
+<label>Music out<select id="output"><option value="">None</option></select></label>
+<label>Channel<select id="channel"></select></label>
+<label>Clock<select id="clock"><option value="local">Internal</option><option value="send">Send · 24 PPQN</option><option id="followClock" value="follow">Follow input</option></select></label>
+</div>
+<section class="feedback" id="noteMonitor" hidden aria-label="Haspe input">
+<strong id="noteInput"></strong>
+<p>Press Play on the mixer. Sound and Monitor set what you hear here. Music out sends the companion’s own sequence. The Haspe input monitors notes only.</p>
+
+</section>
+<section class="feedback" id="mixerLights" aria-label="Mixer lights">
+<div><strong id="received">Mixer input</strong><button type="button" id="lightTest" disabled>Test lights</button></div>
+<p id="lampInfo" role="status"></p>
+<label><input type="checkbox" id="padHead"> Show the playhead on the square buttons</label>
+</section>
+<p id="mapinfo"></p></dialog>
+<script src="js/engine.js"></script>
+<script src="js/player.js"></script>
+<script src="js/files.js"></script>
+<script src="js/loop.js"></script>
+<script src="js/surface.js"></script>
+<script src="js/presets.js"></script>
+<script src="js/haspe-input.js"></script>
+<script src="js/panel.js"></script>
+<script src="js/library.js"></script>
+<script src="js/embedded.js"></script>
+
+</body></html>
